@@ -10,6 +10,7 @@ use crate::sys;
 
 /// ClickHouse type kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(i32)]
 pub enum Kind {
     Void = sys::CHC_VOID,
@@ -19,12 +20,14 @@ pub enum Kind {
     Int64 = sys::CHC_INT64,
     Int128 = sys::CHC_INT128,
     Int256 = sys::CHC_INT256,
+    Int512 = sys::CHC_INT512,
     UInt8 = sys::CHC_UINT8,
     UInt16 = sys::CHC_UINT16,
     UInt32 = sys::CHC_UINT32,
     UInt64 = sys::CHC_UINT64,
     UInt128 = sys::CHC_UINT128,
     UInt256 = sys::CHC_UINT256,
+    UInt512 = sys::CHC_UINT512,
     Float32 = sys::CHC_FLOAT32,
     Float64 = sys::CHC_FLOAT64,
     BFloat16 = sys::CHC_BFLOAT16,
@@ -41,6 +44,7 @@ pub enum Kind {
     Decimal64 = sys::CHC_DECIMAL64,
     Decimal128 = sys::CHC_DECIMAL128,
     Decimal256 = sys::CHC_DECIMAL256,
+    Decimal512 = sys::CHC_DECIMAL512,
     Uuid = sys::CHC_UUID,
     Ipv4 = sys::CHC_IPV4,
     Ipv6 = sys::CHC_IPV6,
@@ -80,12 +84,14 @@ impl Kind {
             sys::CHC_INT64 => Self::Int64,
             sys::CHC_INT128 => Self::Int128,
             sys::CHC_INT256 => Self::Int256,
+            sys::CHC_INT512 => Self::Int512,
             sys::CHC_UINT8 => Self::UInt8,
             sys::CHC_UINT16 => Self::UInt16,
             sys::CHC_UINT32 => Self::UInt32,
             sys::CHC_UINT64 => Self::UInt64,
             sys::CHC_UINT128 => Self::UInt128,
             sys::CHC_UINT256 => Self::UInt256,
+            sys::CHC_UINT512 => Self::UInt512,
             sys::CHC_FLOAT32 => Self::Float32,
             sys::CHC_FLOAT64 => Self::Float64,
             sys::CHC_BFLOAT16 => Self::BFloat16,
@@ -102,6 +108,7 @@ impl Kind {
             sys::CHC_DECIMAL64 => Self::Decimal64,
             sys::CHC_DECIMAL128 => Self::Decimal128,
             sys::CHC_DECIMAL256 => Self::Decimal256,
+            sys::CHC_DECIMAL512 => Self::Decimal512,
             sys::CHC_UUID => Self::Uuid,
             sys::CHC_IPV4 => Self::Ipv4,
             sys::CHC_IPV6 => Self::Ipv6,
@@ -286,7 +293,13 @@ impl<'a> TypeRef<'a> {
     fn is_decimal(&self) -> bool {
         matches!(
             self.kind(),
-            Some(Kind::Decimal32 | Kind::Decimal64 | Kind::Decimal128 | Kind::Decimal256)
+            Some(
+                Kind::Decimal32
+                    | Kind::Decimal64
+                    | Kind::Decimal128
+                    | Kind::Decimal256
+                    | Kind::Decimal512
+            )
         )
     }
 
@@ -534,12 +547,27 @@ mod tests {
     }
 
     #[test]
+    fn wide_integers_are_64_bytes() {
+        for (name, kind) in [("Int512", Kind::Int512), ("UInt512", Kind::UInt512)] {
+            let ty = parse(name);
+            assert_eq!(ty.view().kind(), Some(kind));
+            assert_eq!(ty.view().elem_size(), 64);
+        }
+    }
+
+    #[test]
     fn decimal_carries_precision_and_scale() {
         let ty = parse("Decimal(18, 4)");
         assert_eq!(ty.view().kind(), Some(Kind::Decimal64));
         assert_eq!(ty.view().decimal_precision(), Some(18));
         assert_eq!(ty.view().decimal_scale(), Some(4));
         assert_eq!(parse("Decimal(10, 0)").view().decimal_scale(), Some(0));
+
+        let wide = parse("Decimal(77, 2)");
+        assert_eq!(wide.view().kind(), Some(Kind::Decimal512));
+        assert_eq!(wide.view().decimal_precision(), Some(77));
+        assert_eq!(wide.view().elem_size(), 64);
+        assert_eq!(parse("Decimal512(3)").view().decimal_precision(), Some(153));
 
         let plain = parse("String");
         assert_eq!(plain.view().decimal_precision(), None);

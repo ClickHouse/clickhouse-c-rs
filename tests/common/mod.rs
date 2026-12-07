@@ -71,8 +71,6 @@ impl ChServer {
             format!("--interserver_http_port={}", free_port()?),
             "--mysql_port=".to_string(),
             "--postgresql_port=".to_string(),
-            "--grpc_port=".to_string(),
-            "--prometheus.port=".to_string(),
             "--listen_host=127.0.0.1".to_string(),
             format!("--path={}/", data_dir.display()),
             format!("--logger.log={}/server.log", log_dir.display()),
