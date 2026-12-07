@@ -21,6 +21,14 @@ fn clickhouse_on_path() -> bool {
         .unwrap_or(false)
 }
 
+/// 26.11+ locks a shared default data dir, so parallel runs need their own
+fn clickhouse_local(dir: &tempfile::TempDir) -> Command {
+    let mut cmd = Command::new("clickhouse");
+    cmd.arg("local")
+        .arg(format!("--path={}", dir.path().display()));
+    cmd
+}
+
 #[test]
 fn write_then_read_back_uint32() {
     if !clickhouse_on_path() {
@@ -29,9 +37,9 @@ fn write_then_read_back_uint32() {
     }
 
     let alloc = Allocator::stdlib();
-    let mut child = Command::new("clickhouse")
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = clickhouse_local(&dir)
         .args([
-            "local",
             "--input-format",
             "Native",
             "--structure",
@@ -80,9 +88,9 @@ fn write_then_read_back_tuple() {
     }
 
     let alloc = Allocator::stdlib();
-    let mut child = Command::new("clickhouse")
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = clickhouse_local(&dir)
         .args([
-            "local",
             "--input-format",
             "Native",
             "--structure",
@@ -181,9 +189,9 @@ fn read_simple_aggregate_function() {
     }
 
     let alloc = Allocator::stdlib();
-    let mut child = Command::new("clickhouse")
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = clickhouse_local(&dir)
         .args([
-            "local",
             "--format",
             "Native",
             "--output_format_native_encode_types_in_binary_format=0",
@@ -232,9 +240,9 @@ fn write_then_read_back_nested() {
     }
 
     let alloc = Allocator::stdlib();
-    let mut child = Command::new("clickhouse")
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = clickhouse_local(&dir)
         .args([
-            "local",
             "--flatten_nested=0",
             "--input-format",
             "Native",
