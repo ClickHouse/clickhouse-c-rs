@@ -187,11 +187,8 @@ fn successive_blocks_share_one_reader() {
     let mut seen = vec![];
     while let Some(block) = reader.read().expect("read") {
         let (_, bytes) = block.column(0).and_then(|c| c.fixed()).expect("fixed");
-        seen.extend(
-            bytes
-                .chunks_exact(4)
-                .map(|c| u32::from_le_bytes(c.try_into().expect("u32"))),
-        );
+        let (values, _) = bytes.as_chunks();
+        seen.extend(values.iter().copied().map(u32::from_le_bytes));
     }
     assert_eq!(seen, vec![1, 2, 3, 4, 5]);
 }

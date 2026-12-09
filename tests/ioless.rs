@@ -122,10 +122,8 @@ fn a_hand_written_pump_runs_a_query() -> TestResult {
                 };
                 blocks += 1;
                 total_rows += block.n_rows();
-                sum += bytes
-                    .chunks_exact(8)
-                    .map(|c| u64::from_le_bytes(c.try_into().expect("u64")))
-                    .sum::<u64>();
+                let (values, _) = bytes.as_chunks();
+                sum += values.iter().copied().map(u64::from_le_bytes).sum::<u64>();
             }
             _ => {}
         }

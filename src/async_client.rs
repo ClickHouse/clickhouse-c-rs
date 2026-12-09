@@ -231,11 +231,10 @@ impl<S: AsyncTransport> AsyncClient<S> {
                     let mut got = self.read_more().await?;
                     // Stop deferring once socket has nothing ready, so packet tail
                     // decodes without waiting on more input
-                    while got < want {
-                        match self.read_ready()? {
-                            0 => break,
-                            n => got += n,
-                        }
+                    while got < want
+                        && let n @ 1.. = self.read_ready()?
+                    {
+                        got += n;
                     }
                     want = want.saturating_mul(2).max(self.read_buf.len());
                 }

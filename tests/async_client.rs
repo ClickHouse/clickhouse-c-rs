@@ -375,7 +375,7 @@ impl AsyncRead for Replay {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         self.polls += 1;
-        if self.stall != 0 && self.polls % self.stall == 0 {
+        if self.stall != 0 && self.polls.is_multiple_of(self.stall) {
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
