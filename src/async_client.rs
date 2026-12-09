@@ -1,8 +1,9 @@
 //! Tokio client built on [`IolessClient`].
 
 use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpStream, ToSocketAddrs};
 
 use crate::alloc::Allocator;
@@ -38,6 +39,8 @@ pub struct AsyncClient<S = TcpStream> {
     core: IolessClient,
     stream: S,
     read_buf: Vec<u8>,
+    // Speculative read error held until buffered bytes are decoded
+    read_err: Option<std::io::Error>,
 }
 
 impl AsyncClient<TcpStream> {
@@ -111,6 +114,7 @@ impl<S: AsyncTransport> AsyncClient<S> {
             core: IolessClient::new(opts, alloc, codec)?,
             stream,
             read_buf: vec![0; read_buf_bytes],
+            read_err: None,
         };
         client.pump_until_ready(|core| core.handshake()).await?;
         Ok(client)
@@ -180,6 +184,7 @@ impl<S: AsyncTransport> AsyncClient<S> {
             core: self.core,
             stream: Box::new(self.stream),
             read_buf: self.read_buf,
+            read_err: self.read_err,
         }
     }
 
@@ -214,24 +219,59 @@ impl<S: AsyncTransport> AsyncClient<S> {
         &mut self,
         mut step: impl FnMut(&mut IolessClient) -> Result<Step<()>>,
     ) -> Result<()> {
+        // Each retry re-parses partial packet from a column checkpoint. Doubling
+        // bytes read between retries keeps that rework linear in packet size
+        let mut want = 0usize;
         loop {
             self.drain_out().await?;
             match step(&mut self.core)? {
                 Step::Ready(()) => return self.drain_out().await,
                 Step::NeedsInput => {
                     self.drain_out().await?;
-                    self.read_more().await?;
+                    let mut got = self.read_more().await?;
+                    // Stop deferring once socket has nothing ready, so packet tail
+                    // decodes without waiting on more input
+                    while got < want {
+                        match self.read_ready()? {
+                            0 => break,
+                            n => got += n,
+                        }
+                    }
+                    want = want.saturating_mul(2).max(self.read_buf.len());
                 }
             }
         }
     }
 
-    async fn read_more(&mut self) -> Result<()> {
+    async fn read_more(&mut self) -> Result<usize> {
+        if let Some(e) = self.read_err.take() {
+            return Err(e.into());
+        }
         let n = self.stream.read(&mut self.read_buf).await?;
         if n == 0 {
             return Err(Error::new(ErrorKind::Eof, "transport closed"));
         }
-        self.core.submit(&self.read_buf[..n])
+        self.core.submit(&self.read_buf[..n])?;
+        Ok(n)
+    }
+
+    /// Submits bytes readable without waiting, returns 0 when none, at EOF or on error
+    fn read_ready(&mut self) -> Result<usize> {
+        // Next awaited read registers real waker
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut buf = ReadBuf::new(&mut self.read_buf);
+        match Pin::new(&mut self.stream).poll_read(&mut cx, &mut buf) {
+            Poll::Pending => Ok(0),
+            Poll::Ready(Err(e)) => {
+                self.read_err = Some(e);
+                Ok(0)
+            }
+            Poll::Ready(Ok(())) => {
+                let n = buf.filled().len();
+                self.core.submit(&self.read_buf[..n])?;
+                Ok(n)
+            }
+        }
     }
 }
 
