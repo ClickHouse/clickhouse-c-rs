@@ -60,7 +60,7 @@ git submodule update --init
 
 Set `CHC_INCLUDE_DIR` to build against another `clickhouse-c` checkout.
 
-Library supports Unix platforms. Minimum supported Rust version is 1.85.
+Library supports Unix platforms. Minimum supported Rust version is 1.88.
 
 ## License
 

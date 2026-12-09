@@ -257,7 +257,7 @@ fn random_mutations_are_survivable() {
             let at = (rng.next() % bytes.len() as u64) as usize;
             bytes[at] = (rng.next() & 0xFF) as u8;
         }
-        if rng.next() % 4 == 0 {
+        if rng.next().is_multiple_of(4) {
             bytes.truncate((rng.next() % bytes.len() as u64) as usize);
         }
         decode_and_walk(bytes);
