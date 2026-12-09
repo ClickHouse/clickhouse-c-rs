@@ -6,14 +6,18 @@ mod common;
 
 use core::pin::Pin;
 use core::task::{Context, Poll};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use clickhouse_c::{
     Allocator, AsyncClient, AsyncTransport, Block, BlockBuilder, BoxedAsyncClient, ClientOpts,
-    ColumnBuilder, ErrorKind, Event, QueryOpts, TypeAst,
+    Codec, ColumnBuilder, Compression, ErrorKind, Event, QueryOpts, QuerySetting, TypeAst,
 };
 use common::{ChServer, TestResult, clickhouse_on_path};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 
 async fn connect(server: &ChServer) -> clickhouse_c::Result<AsyncClient> {
     AsyncClient::connect(
@@ -311,6 +315,271 @@ async fn a_custom_read_buffer_size_is_honoured() -> TestResult {
         .await?;
     drain(&mut client).await?;
     Ok(())
+}
+
+/// Copies bytes read from server so tests can replay them.
+struct Tee {
+    inner: TcpStream,
+    seen: Arc<Mutex<Vec<u8>>>,
+}
+
+impl AsyncRead for Tee {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let r = Pin::new(&mut self.inner).poll_read(cx, buf);
+        self.seen
+            .lock()
+            .unwrap()
+            .extend_from_slice(&buf.filled()[before..]);
+        r
+    }
+}
+
+impl AsyncWrite for Tee {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Replays recorded server bytes in reads of at most `cap` bytes, reporting
+/// every `stall`th read pending. Returns `end` once after last byte, then EOF.
+struct Replay {
+    data: Vec<u8>,
+    pos: usize,
+    cap: usize,
+    stall: usize,
+    polls: usize,
+    end: Option<io::ErrorKind>,
+}
+
+impl AsyncRead for Replay {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.polls += 1;
+        if self.stall != 0 && self.polls % self.stall == 0 {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        if self.pos == self.data.len() {
+            return Poll::Ready(self.end.take().map_or(Ok(()), |k| Err(k.into())));
+        }
+        let n = self
+            .cap
+            .min(buf.remaining())
+            .min(self.data.len() - self.pos);
+        buf.put_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Replay {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Counts bytes requested by clickhouse-c, including reallocations.
+struct Counting(AtomicUsize);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        self.0.fetch_add(layout.size(), Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        self.0.fetch_add(new_size, Ordering::Relaxed);
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+const ROWS: usize = 20000;
+const STRING_ROWS_SQL: &str = "SELECT toInt32(number) AS id, repeat('x', number % 3000) AS name \
+     FROM numbers(20000) ORDER BY id";
+
+fn compression(lz4: bool) -> (ClientOpts, Option<Pin<Box<Codec>>>) {
+    if lz4 {
+        (
+            ClientOpts::new().compression(Compression::Lz4),
+            Some(Codec::lz4()),
+        )
+    } else {
+        (ClientOpts::new(), None)
+    }
+}
+
+/// Returns server bytes for handshake and [`STRING_ROWS_SQL`].
+async fn record(server: &ChServer, lz4: bool) -> TestResult<Vec<u8>> {
+    let seen = Arc::default();
+    let stream = Tee {
+        inner: TcpStream::connect(("127.0.0.1", server.tcp_port)).await?,
+        seen: Arc::clone(&seen),
+    };
+    let (opts, codec) = compression(lz4);
+    let mut client = AsyncClient::handshake_on(stream, &opts, Allocator::stdlib(), codec).await?;
+    let settings = [
+        QuerySetting::new("max_block_size", "20000"),
+        QuerySetting::new("network_compression_method", "lz4"),
+    ];
+    client
+        .send_query(STRING_ROWS_SQL, &QueryOpts::new().settings(&settings))
+        .await?;
+    drain(&mut client).await?;
+    Ok(seen.lock().unwrap().clone())
+}
+
+/// Replays `stream` until EndOfStream, returning rows seen before any error.
+async fn replay(
+    stream: Replay,
+    lz4: bool,
+    alloc: Allocator,
+) -> (Vec<(i32, String)>, clickhouse_c::Result<()>) {
+    let (opts, codec) = compression(lz4);
+    let mut rows = Vec::new();
+    let result = async {
+        let mut client = AsyncClient::handshake_on(stream, &opts, alloc, codec).await?;
+        client
+            .send_query(STRING_ROWS_SQL, &QueryOpts::new())
+            .await?;
+        loop {
+            match client.recv_event().await? {
+                Event::Data(block) => collect_rows(&block, &mut rows),
+                Event::EndOfStream => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+    .await;
+    (rows, result)
+}
+
+fn assert_string_rows(rows: &[(i32, String)], label: &str) {
+    assert_eq!(rows.len(), ROWS, "{label}");
+    for (i, (id, name)) in rows.iter().enumerate() {
+        assert_eq!(*id as usize, i, "{label}");
+        assert_eq!(name.len(), i % 3000, "{label}");
+    }
+}
+
+/// Large String blocks decode identically under fragmented and stalling reads.
+/// Short reads that are ready together must not reparse a partial column per
+/// read, so decoder allocations stay proportional to response size.
+#[tokio::test(flavor = "current_thread")]
+async fn fragmented_reads_decode_large_strings() -> TestResult {
+    if !clickhouse_on_path() {
+        eprintln!("clickhouse binary not found, skipping");
+        return Ok(());
+    }
+
+    static ALLOCATED: Counting = Counting(AtomicUsize::new(0));
+    let server = ChServer::spawn()?;
+    for lz4 in [false, true] {
+        let data = record(&server, lz4).await?;
+        for (cap, stall) in [(usize::MAX, 0), (1500, 0), (1500, 3)] {
+            ALLOCATED.0.store(0, Ordering::Relaxed);
+            let stream = Replay {
+                data: data.clone(),
+                pos: 0,
+                cap,
+                stall,
+                polls: 0,
+                end: None,
+            };
+            let (rows, result) = replay(stream, lz4, Allocator::global(&ALLOCATED)).await;
+            let label = format!("lz4={lz4} cap={cap} stall={stall}");
+            result?;
+            assert_string_rows(&rows, &label);
+            // Decoding once allocates a few times payload size, reparsing per
+            // short read allocates thousands of times it
+            let payload: usize = rows.iter().map(|(_, name)| name.len()).sum();
+            let allocated = ALLOCATED.0.load(Ordering::Relaxed);
+            if stall == 0 {
+                assert!(allocated < 16 * payload, "{label} allocated {allocated}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Read error after a complete reply surfaces only once buffered bytes run out.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reset_after_buffered_reply_still_delivers_it() -> TestResult {
+    if !clickhouse_on_path() {
+        eprintln!("clickhouse binary not found, skipping");
+        return Ok(());
+    }
+
+    let server = ChServer::spawn()?;
+    for lz4 in [false, true] {
+        let stream = Replay {
+            data: record(&server, lz4).await?,
+            pos: 0,
+            cap: 1500,
+            stall: 0,
+            polls: 0,
+            end: Some(io::ErrorKind::ConnectionReset),
+        };
+        let (rows, result) = replay(stream, lz4, Allocator::stdlib()).await;
+        result?;
+        assert_string_rows(&rows, &format!("lz4={lz4}"));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_reset_during_an_incomplete_hello_is_reported() {
+    let reset = io::ErrorKind::ConnectionReset;
+    let stream = Replay {
+        data: vec![0, 1], // Server Hello tag and name length, with name missing.
+        pos: 0,
+        cap: 1,
+        stall: 0,
+        polls: 0,
+        end: Some(reset),
+    };
+    let Err(err) =
+        AsyncClient::handshake_on(stream, &ClientOpts::new(), Allocator::stdlib(), None).await
+    else {
+        panic!("handshake completed with an incomplete Hello");
+    };
+    assert_eq!(err.kind, ErrorKind::Io);
+    assert_eq!(err.message, io::Error::from(reset).to_string());
 }
 
 /// Transport-independent core stays reachable for callers that drive their own
