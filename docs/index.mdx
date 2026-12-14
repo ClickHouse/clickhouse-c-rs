@@ -641,8 +641,9 @@ The block reader decodes:
   `Array(Tuple(fields))`
 - `LowCardinality(T)`
 - `Interval*`, with unit from `TypeRef::interval_unit`
-- `QBit(T, N)`, as a tuple of `N`-bit-wide bit-plane columns, MSB plane first
-- `Point`, `Ring`, `LineString`, `Polygon`, `MultiPolygon`, `MultiLineString`
+- `QBit(T, N[, S])`, as a tuple of `S`-bit-wide bit-plane columns per group
+  of `S` dimensions, group-major, MSB plane first
+- `Point`, `Ring`, `LineString`, `MultiPoint`, `Polygon`, `MultiPolygon`, `MultiLineString`
 - `SimpleAggregateFunction(f, T)`, which decodes as its first argument type
 - `JSON` and `Object('json')`, as `String` columns under string serialization
 
@@ -666,7 +667,7 @@ values.
 Type metadata is available without decoding a block: `TypeAst::parse` parses a
 type name, and `TypeRef` exposes the kind, children, `Tuple` and `Nested`
 field names, aggregate function name, enum entries, decimal precision and
-scale, `DateTime64` scale, `Interval` unit, timezone, and QBit dimension.
+scale, `DateTime64` scale, `Interval` unit, timezone, and QBit dimension and stride.
 
 ## Raw FFI {#raw-ffi}
 

@@ -60,6 +60,7 @@ pub enum Kind {
     Point = sys::CHC_POINT,
     Ring = sys::CHC_RING,
     LineString = sys::CHC_LINE_STRING,
+    MultiPoint = sys::CHC_MULTI_POINT,
     Polygon = sys::CHC_POLYGON,
     MultiPolygon = sys::CHC_MULTI_POLYGON,
     MultiLineString = sys::CHC_MULTI_LINE_STRING,
@@ -124,6 +125,7 @@ impl Kind {
             sys::CHC_POINT => Self::Point,
             sys::CHC_RING => Self::Ring,
             sys::CHC_LINE_STRING => Self::LineString,
+            sys::CHC_MULTI_POINT => Self::MultiPoint,
             sys::CHC_POLYGON => Self::Polygon,
             sys::CHC_MULTI_POLYGON => Self::MultiPolygon,
             sys::CHC_MULTI_LINE_STRING => Self::MultiLineString,
@@ -308,20 +310,27 @@ impl<'a> TypeRef<'a> {
         IntervalUnit::from_raw(unsafe { sys::chc_type_interval_unit(self.raw) })
     }
 
-    /// Returns `N` for `QBit(T, N)`, or zero for other types.
+    /// Returns `N` for `QBit(T, N[, S])`, or zero for other types.
     ///
     /// A QBit column uses [`ColumnLayout::Tuple`] with one fixed column per
-    /// bit in `T`. Columns use most significant bit first, and each row holds
-    /// `ceil(N / 8)` bytes.
+    /// bit in `T` for each group of `S` dimensions, `element_size * N / S`
+    /// columns in all. Columns are group-major, most significant bit first,
+    /// and each row holds `ceil(S / 8)` bytes.
     ///
     /// [`ColumnLayout::Tuple`]: crate::ColumnLayout::Tuple
-    /// [`qbit_element_size`]: TypeRef::qbit_element_size
     pub fn qbit_dimension(&self) -> usize {
         unsafe { sys::chc_type_qbit_dimension(self.raw) }
     }
 
-    /// Returns bit width of `T` in `QBit(T, N)`, or zero for other types.
-    /// Supported widths are 16, 32, and 64.
+    /// Returns stride `S` for `QBit(T, N[, S])`, `N` when omitted, or zero for
+    /// other types. Stride is dimensions per group of bit planes
+    pub fn qbit_stride(&self) -> usize {
+        unsafe { sys::chc_type_qbit_stride(self.raw) }
+    }
+
+    /// Returns bit width of `T` in `QBit(T, N[, S])`, or zero for other types.
+    /// Supported widths are 8, 16, 32, and 64 for `Int8`, `BFloat16`,
+    /// `Float32`, and `Float64`.
     pub fn qbit_element_size(&self) -> usize {
         unsafe { sys::chc_type_qbit_element_size(self.raw) }
     }
@@ -421,15 +430,32 @@ mod tests {
         let view = ty.view();
         assert_eq!(view.kind(), Some(Kind::QBit));
         assert_eq!(view.qbit_dimension(), 16);
+        assert_eq!(view.qbit_stride(), 16);
         assert_eq!(view.qbit_element_size(), 32);
         assert_eq!(view.format(), "QBit(Float32, 16)");
         assert_eq!(view.child(0).and_then(|c| c.kind()), Some(Kind::Float32));
     }
 
     #[test]
+    fn qbit_int8_stride() {
+        let ty = parse("QBit(Int8, 64, 16)");
+        let view = ty.view();
+        assert_eq!(view.qbit_dimension(), 64);
+        assert_eq!(view.qbit_stride(), 16);
+        assert_eq!(view.qbit_element_size(), 8);
+        assert_eq!(view.child(0).and_then(|c| c.kind()), Some(Kind::Int8));
+    }
+
+    #[test]
+    fn multi_point_kind() {
+        assert_eq!(parse("MultiPoint").view().kind(), Some(Kind::MultiPoint));
+    }
+
+    #[test]
     fn qbit_accessors_are_zero_off_qbit() {
         let ty = parse("Array(UInt32)");
         assert_eq!(ty.view().qbit_dimension(), 0);
+        assert_eq!(ty.view().qbit_stride(), 0);
         assert_eq!(ty.view().qbit_element_size(), 0);
     }
 

@@ -168,6 +168,7 @@ unsafe extern "C" {
     pub fn chc_type_datetime64_scale(t: *const chc_type) -> c_int;
     pub fn chc_type_interval_unit(t: *const chc_type) -> chc_interval_unit;
     pub fn chc_type_qbit_dimension(t: *const chc_type) -> usize;
+    pub fn chc_type_qbit_stride(t: *const chc_type) -> usize;
     pub fn chc_type_qbit_element_size(t: *const chc_type) -> usize;
     pub fn chc_type_timezone(t: *const chc_type, out_len: *mut usize) -> *const c_char;
     pub fn chc_type_name(t: *const chc_type, out_len: *mut usize) -> *const c_char;
