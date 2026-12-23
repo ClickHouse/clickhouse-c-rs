@@ -19,25 +19,27 @@ jobs:
   # when some other feature happens to be on is the classic way a matrix-free
   # build stays green while a real consumer's does not.
   test:
-    name: ${{ matrix.os }} / ${{ matrix.features-name }}
+    name: ${{ matrix.os }} / ${{ matrix.features.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        include:
-          - features-name: no-default
-            features: --no-default-features
-          - features-name: lz4
-            features: --no-default-features --features lz4
-          - features-name: zstd
-            features: --no-default-features --features zstd
-          - features-name: tokio
-            features: --no-default-features --features tokio
-          - features-name: tls
-            features: --no-default-features --features tls,tokio
-          - features-name: all
-            features: --all-features
+        features:
+          - name: no-default
+            args: --no-default-features
+          - name: lz4
+            args: --no-default-features --features lz4
+          - name: zstd
+            args: --no-default-features --features zstd
+          - name: tokio
+            args: --no-default-features --features tokio
+          - name: tls
+            args: --no-default-features --features tls,tokio
+          - name: tls12
+            args: --no-default-features --features tls,tls12,tokio
+          - name: all
+            args: --all-features
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,7 +47,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.features-name }}
+          key: ${{ matrix.features.name }}
       - name: Install codec development files
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
@@ -57,8 +59,8 @@ jobs:
       # green and meaningless.
       - name: Install ClickHouse
         run: curl https://clickhouse.com/ | CLICKHOUSE_ONLY=1 CLICKHOUSE_BRANCH=latest sh && sudo ./clickhouse install --noninteractive
-      - run: cargo build ${{ matrix.features }}
-      - run: cargo test ${{ matrix.features }}
+      - run: cargo build ${{ matrix.features.args }}
+      - run: cargo test ${{ matrix.features.args }}
 
   # Every line of src/ must be reached by a test. clickhouse-c enforces the
   # same bar on its headers, so a branch neither repository can reach is a

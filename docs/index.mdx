@@ -55,6 +55,7 @@ is 1.88.
 | `zstd` | off | `Codec::zstd()`, ZSTD frame compression | system `libzstd` |
 | `tokio` | off | `AsyncClient` over `tokio::net::TcpStream` | `tokio` |
 | `tls` | off | `tls::TlsIo` for the blocking client, `AsyncClient::connect_tls` | `rustls`, `webpki-roots`, `tokio-rustls` |
+| `tls12` | off | TLS 1.2 support, combine with `tls` | |
 
 The compression features link system libraries, so an enabled one needs its
 development package present. `default-features = false` gives a build needing only a C
@@ -438,6 +439,9 @@ both clients. `rustls` is re-exported as `clickhouse_c::tls::rustls` so you can
 pin one version and build a bespoke `ClientConfig` for a private CA or mTLS.
 [ClickHouse Cloud](/products/cloud/getting-started/intro) and other TLS-enabled
 deployments use the native protocol on port 9440.
+
+Only TLS 1.3 is supported by default. Enable `tls12` for servers or proxies
+limited to TLS 1.2.
 
 ```rust
 use clickhouse_c::{Allocator, Client, ClientOpts, tls};

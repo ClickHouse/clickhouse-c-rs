@@ -40,6 +40,7 @@ Available features:
 | `zstd` | Zstandard compression | libzstd |
 | `tokio` | Asynchronous client using Tokio | none |
 | `tls` | Blocking and asynchronous TLS using rustls | none |
+| `tls12` | Allow TLS 1.2, otherwise only TLS 1.3 is supported | none |
 
 Asynchronous TLS requires both `tokio` and `tls`.
 
