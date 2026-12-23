@@ -219,4 +219,14 @@ mod tests {
             sys::CHC_ERR_IO,
         );
     }
+
+    #[test]
+    fn tls12_requires_feature() {
+        let tls12 = default_config()
+            .crypto_provider()
+            .cipher_suites
+            .iter()
+            .any(|suite| suite.version().version == super::rustls::ProtocolVersion::TLSv1_2);
+        assert_eq!(tls12, cfg!(feature = "tls12"));
+    }
 }

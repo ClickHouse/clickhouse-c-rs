@@ -430,15 +430,21 @@ unsafe impl GlobalAlloc for Counting {
 }
 
 const ROWS: usize = 20000;
+const LZ4_MODES: &[bool] = if cfg!(feature = "lz4") {
+    &[false, true]
+} else {
+    &[false]
+};
 const STRING_ROWS_SQL: &str = "SELECT toInt32(number) AS id, repeat('x', number % 3000) AS name \
      FROM numbers(20000) ORDER BY id";
 
 fn compression(lz4: bool) -> (ClientOpts, Option<Pin<Box<Codec>>>) {
     if lz4 {
-        (
-            ClientOpts::new().compression(Compression::Lz4),
-            Some(Codec::lz4()),
-        )
+        #[cfg(feature = "lz4")]
+        let codec = Some(Codec::lz4());
+        #[cfg(not(feature = "lz4"))]
+        let codec = None;
+        (ClientOpts::new().compression(Compression::Lz4), codec)
     } else {
         (ClientOpts::new(), None)
     }
@@ -509,7 +515,7 @@ async fn fragmented_reads_decode_large_strings() -> TestResult {
 
     static ALLOCATED: Counting = Counting(AtomicUsize::new(0));
     let server = ChServer::spawn()?;
-    for lz4 in [false, true] {
+    for &lz4 in LZ4_MODES {
         let data = record(&server, lz4).await?;
         for (cap, stall) in [(usize::MAX, 0), (1500, 0), (1500, 3)] {
             ALLOCATED.0.store(0, Ordering::Relaxed);
@@ -546,7 +552,7 @@ async fn a_reset_after_buffered_reply_still_delivers_it() -> TestResult {
     }
 
     let server = ChServer::spawn()?;
-    for lz4 in [false, true] {
+    for &lz4 in LZ4_MODES {
         let stream = Replay {
             data: record(&server, lz4).await?,
             pos: 0,
