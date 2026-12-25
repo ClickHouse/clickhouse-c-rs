@@ -1,6 +1,7 @@
 //! Tokio client built on [`IolessClient`].
 
 use core::pin::Pin;
+use core::sync::SyncView;
 use core::task::{Context, Poll, Waker};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -37,7 +38,7 @@ pub type BoxedAsyncClient = AsyncClient<Box<dyn AsyncTransport>>;
 /// transport type.
 pub struct AsyncClient<S = TcpStream> {
     core: IolessClient,
-    stream: S,
+    stream: SyncView<S>,
     read_buf: Vec<u8>,
     // Speculative read error held until buffered bytes are decoded
     read_err: Option<std::io::Error>,
@@ -112,7 +113,7 @@ impl<S: AsyncTransport> AsyncClient<S> {
         };
         let mut client = Self {
             core: IolessClient::new(opts, alloc, codec)?,
-            stream,
+            stream: SyncView::new(stream),
             read_buf: vec![0; read_buf_bytes],
             read_err: None,
         };
@@ -140,8 +141,8 @@ impl<S: AsyncTransport> AsyncClient<S> {
         // Queue only Data header so body writes without copying into queue
         self.core.send_prepared_raw(&block.header())?;
         self.drain_out().await?;
-        self.stream.write_all(block.as_bytes()).await?;
-        self.stream.flush().await?;
+        self.stream.as_mut().write_all(block.as_bytes()).await?;
+        self.stream.as_mut().flush().await?;
         Ok(())
     }
 
@@ -182,7 +183,7 @@ impl<S: AsyncTransport> AsyncClient<S> {
     {
         AsyncClient {
             core: self.core,
-            stream: Box::new(self.stream),
+            stream: SyncView::new(Box::new(self.stream.into_inner())),
             read_buf: self.read_buf,
             read_err: self.read_err,
         }
@@ -201,7 +202,7 @@ impl<S: AsyncTransport> AsyncClient<S> {
             if buf.is_empty() {
                 break;
             }
-            let n = self.stream.write(buf).await?;
+            let n = self.stream.as_mut().write(buf).await?;
             if n == 0 {
                 return Err(Error::new(ErrorKind::Io, "transport write returned zero"));
             }
@@ -210,7 +211,7 @@ impl<S: AsyncTransport> AsyncClient<S> {
         }
         // TLS can buffer partial record after poll_write reports progress
         if wrote {
-            self.stream.flush().await?;
+            self.stream.as_mut().flush().await?;
         }
         Ok(())
     }
@@ -246,7 +247,7 @@ impl<S: AsyncTransport> AsyncClient<S> {
         if let Some(e) = self.read_err.take() {
             return Err(e.into());
         }
-        let n = self.stream.read(&mut self.read_buf).await?;
+        let n = self.stream.as_mut().read(&mut self.read_buf).await?;
         if n == 0 {
             return Err(Error::new(ErrorKind::Eof, "transport closed"));
         }
@@ -259,7 +260,7 @@ impl<S: AsyncTransport> AsyncClient<S> {
         // Next awaited read registers real waker
         let mut cx = Context::from_waker(Waker::noop());
         let mut buf = ReadBuf::new(&mut self.read_buf);
-        match Pin::new(&mut self.stream).poll_read(&mut cx, &mut buf) {
+        match Pin::new(self.stream.as_mut()).poll_read(&mut cx, &mut buf) {
             Poll::Pending => Ok(0),
             Poll::Ready(Err(e)) => {
                 self.read_err = Some(e);
@@ -276,12 +277,19 @@ impl<S: AsyncTransport> AsyncClient<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AsyncClient, Event};
+    use super::{AsyncClient, BoxedAsyncClient, Event};
 
     #[test]
     fn async_client_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<AsyncClient>();
         assert_send::<Event>();
+    }
+
+    #[test]
+    fn async_client_is_sync() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<AsyncClient>();
+        assert_sync::<BoxedAsyncClient>();
     }
 }
