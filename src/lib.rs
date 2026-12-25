@@ -29,7 +29,7 @@
 //!
 //! Types containing self-references, including [`PosixIo`], [`Codec`], and
 //! `tls::TlsIo`, return `Pin<Box<Self>>`. Owning handles implement `Send`.
-//! Connection handles do not implement `Sync`.
+//! [`IolessClient`] and `AsyncClient` also implement `Sync`, [`Client`] does not.
 //!
 //! [clickhouse-c]: https://github.com/ClickHouse/clickhouse-c
 

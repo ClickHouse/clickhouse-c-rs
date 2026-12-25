@@ -255,5 +255,7 @@ impl Drop for IolessClient {
     }
 }
 
-// C client is uniquely owned and used from one thread at a time
+// C client is uniquely owned
 unsafe impl Send for IolessClient {}
+// `&self` methods only read C state, mutation requires `&mut self`
+unsafe impl Sync for IolessClient {}
